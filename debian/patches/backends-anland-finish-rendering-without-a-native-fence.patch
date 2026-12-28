@@ -1,0 +1,54 @@
+From: lfdevs <lfdevs@lfdevs.com>
+Date: Mon, 28 Dec 2026 03:24:56 +0800
+Subject: [PATCH] backends/anland: finish rendering when no native fence is
+ available
+
+Anland can pass a native fence to Android so SurfaceFlinger waits for rendering before scanning out the buffer. Some EGL drivers, including Zink on PanVK kbase, cannot supply this fence.
+
+Check the display capability before creating the sync object. If no fence fd is available, wait for GL completion before handing off the buffer.
+---
+ src/backends/anland/anland_egl_backend.cpp | 21 ++++++++++++---------
+ 1 file changed, 12 insertions(+), 9 deletions(-)
+
+diff --git a/src/backends/anland/anland_egl_backend.cpp b/src/backends/anland/anland_egl_backend.cpp
+index 9ecab43..951097a 100644
+--- a/src/backends/anland/anland_egl_backend.cpp
++++ b/src/backends/anland/anland_egl_backend.cpp
+@@ -220,7 +220,6 @@ std::optional<OutputLayerBeginFrameInfo> AnlandEglLayer::doBeginFrame()
+ 
+ bool AnlandEglLayer::doEndFrame(const QRegion &renderedDeviceRegion, const QRegion &damagedDeviceRegion, OutputFrame *frame)
+ {
+-    glFlush(); // flush pending rendering commands into the dmabuf.
+     for (int i = 0; i < m_bufCount; i++)
+         m_accumDamage[i] = m_accumDamage[i] + damagedDeviceRegion;
+ 
+@@ -233,17 +232,21 @@ bool AnlandEglLayer::doEndFrame(const QRegion &renderedDeviceRegion, const QRegi
+     if (m_damageFlags != 0)
+         addRepaint(infiniteRegion());
+ 
+-    // Instead of CPU-blocking on glFinish, create a fence for the just-submitted
+-    // GPU work and hand it to the consumer (via the transport). The consumer passes
+-    // it to ANativeWindow_queueBuffer, so SurfaceFlinger waits on it GPU-side before
+-    // scanout -- letting us submit the buffer before its render completes.
+-    EGLNativeFence fence{m_backend->openglContext()->displayObject()};
+-    const bool fenceValid = fence.isValid();
+-    const int fenceFd = fence.takeFileDescriptor().take();
++    // SurfaceFlinger can wait on the native fence passed to queueBuffer.
++    // With no fence, the buffer must be ready before it is handed over.
++    EglDisplay *display = m_backend->openglContext()->displayObject();
++    int fenceFd = -1;
++    if (display->supportsNativeFence()) {
++        EGLNativeFence fence{display};
++        fenceFd = fence.takeFileDescriptor().take();
++    }
++    if (fenceFd < 0) {
++        glFinish();
++    }
+     set_render_fence(m_display, fenceFd);
+     if (m_traceNextFrame) {
+         qCDebug(KWIN_ANLAND) << "finished first frame after buffer import with index"
+-                             << m_currentIndex << "native fence valid" << fenceValid
++                             << m_currentIndex << "native fence valid" << (fenceFd >= 0)
+                              << "fd" << fenceFd;
+         m_traceNextFrame = false;
+     }

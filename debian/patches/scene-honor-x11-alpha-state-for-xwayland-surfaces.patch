@@ -1,0 +1,52 @@
+From: lfdevs <lfdevs@lfdevs.com>
+Date: Sat, 2 Jan 2027 17:08:02 +0800
+Subject: [PATCH] scene: honor X11 alpha state for XWayland surfaces
+
+XWayland surfaces are represented by Wayland buffers, whose alpha format can disagree with the originating X11 window depth. A 24-bit X11 window can therefore arrive in an alpha-capable buffer and be blended as transparent by KWin.
+
+Use the source X11 window alpha state when updating the Wayland surface pixmap. This keeps 24-bit windows opaque while preserving alpha for 32-bit windows.
+---
+ src/scene/surfaceitem_wayland.cpp | 10 ++++++++++
+ src/scene/surfaceitem_wayland.h   |  1 +
+ 2 files changed, 11 insertions(+)
+
+diff --git a/src/scene/surfaceitem_wayland.cpp b/src/scene/surfaceitem_wayland.cpp
+index 2b6f0a9..0dc5c9c 100644
+--- a/src/scene/surfaceitem_wayland.cpp
++++ b/src/scene/surfaceitem_wayland.cpp
+@@ -241,6 +241,11 @@ void SurfacePixmapWayland::update()
+     SurfaceInterface *surface = m_item->surface();
+     if (surface) {
+         setBuffer(surface->buffer());
++#if KWIN_BUILD_X11
++        if (const auto xwaylandItem = qobject_cast<SurfaceItemXwayland *>(m_item)) {
++            m_hasAlphaChannel = xwaylandItem->hasAlphaChannel();
++        }
++#endif
+     }
+ }
+ 
+@@ -257,6 +262,11 @@ SurfaceItemXwayland::SurfaceItemXwayland(X11Window *window, Item *parent)
+     connect(window, &X11Window::shapeChanged, this, &SurfaceItemXwayland::discardQuads);
+ }
+ 
++bool SurfaceItemXwayland::hasAlphaChannel() const
++{
++    return m_window->hasAlpha();
++}
++
+ QList<QRectF> SurfaceItemXwayland::shape() const
+ {
+     QList<QRectF> shape = m_window->shapeRegion();
+diff --git a/src/scene/surfaceitem_wayland.h b/src/scene/surfaceitem_wayland.h
+index f769284..bbb5cfc 100644
+--- a/src/scene/surfaceitem_wayland.h
++++ b/src/scene/surfaceitem_wayland.h
+@@ -96,6 +96,7 @@ public:
+ 
+     QRegion opaque() const override;
+     QList<QRectF> shape() const override;
++    bool hasAlphaChannel() const;
+ 
+ private:
+     X11Window *m_window;

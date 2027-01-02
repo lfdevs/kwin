@@ -1,0 +1,108 @@
+From: lfdevs <lfdevs@lfdevs.com>
+Date: Sat, 2 Jan 2027 18:38:55 +0800
+Subject: [PATCH] backends/anland: keep buffer repaint out of scene damage
+
+Anland rotates consumer-owned buffers, each with its own accumulated damage. Requesting a full layer repaint whenever another buffer was stale fed a full-output region back into scene damage and marked every other buffer stale again. Small surface updates could therefore keep the entire output repainting.
+
+Let the layer request composition when the selected buffer has accumulated damage. Apply that damage to the selected render target in beginFrame(), so only new scene damage is propagated to the other buffers. Buffer-ready pacing and the render fence still govern handoff to the consumer.
+---
+ src/backends/anland/anland_egl_backend.cpp | 24 ++++++++++++------------
+ src/backends/anland/anland_egl_backend.h   |  3 +--
+ src/core/outputlayer.h                     |  2 +-
+ 3 files changed, 14 insertions(+), 15 deletions(-)
+
+diff --git a/src/backends/anland/anland_egl_backend.cpp b/src/backends/anland/anland_egl_backend.cpp
+index 951097a..360cc8a 100644
+--- a/src/backends/anland/anland_egl_backend.cpp
++++ b/src/backends/anland/anland_egl_backend.cpp
+@@ -80,8 +80,6 @@ void AnlandEglLayer::releaseBuffers()
+         m_renderTargets[i].reset();
+         m_accumDamage[i] = QRegion();
+     }
+-    m_damageFlags = 0;
+-    m_damageMask = 0;
+     m_bufCount = 0;
+     m_traceNextFrame = false;
+ }
+@@ -175,8 +173,6 @@ bool AnlandEglLayer::importBuffers(int count)
+     }
+ 
+     m_bufCount = count;
+-    m_damageMask = (uint8_t)((1 << m_bufCount) - 1);
+-    m_damageFlags = m_damageMask;
+     m_traceNextFrame = true;
+     return true;
+ }
+@@ -191,10 +187,21 @@ void AnlandEglLayer::onOutputTransformChanged()
+         m_renderTargets[i].emplace(m_fbos[i].get());
+         m_accumDamage[i] = infiniteRegion();
+     }
+-    m_damageFlags = m_damageMask;
+     addRepaint(infiniteRegion());
+ }
+ 
++bool AnlandEglLayer::needsRepaint() const
++{
++    if (OutputLayer::needsRepaint()) {
++        return true;
++    }
++
++    // Buffer-ready schedules a frame for the buffer selected by the consumer.
++    // Its accumulated damage belongs to that buffer and is applied by beginFrame().
++    const int index = get_selected_idx(m_display);
++    return index >= 0 && index < m_bufCount && !m_accumDamage[index].isEmpty();
++}
++
+ std::optional<OutputLayerBeginFrameInfo> AnlandEglLayer::doBeginFrame()
+ {
+     m_backend->openglContext()->makeCurrent();
+@@ -223,15 +230,8 @@ bool AnlandEglLayer::doEndFrame(const QRegion &renderedDeviceRegion, const QRegi
+     for (int i = 0; i < m_bufCount; i++)
+         m_accumDamage[i] = m_accumDamage[i] + damagedDeviceRegion;
+ 
+-    if (!damagedDeviceRegion.isEmpty())
+-        m_damageFlags = m_damageMask;
+-
+     m_accumDamage[m_currentIndex] = QRegion();
+ 
+-    m_damageFlags &= ~(uint8_t)(1 << m_currentIndex);
+-    if (m_damageFlags != 0)
+-        addRepaint(infiniteRegion());
+-
+     // SurfaceFlinger can wait on the native fence passed to queueBuffer.
+     // With no fence, the buffer must be ready before it is handed over.
+     EglDisplay *display = m_backend->openglContext()->displayObject();
+diff --git a/src/backends/anland/anland_egl_backend.h b/src/backends/anland/anland_egl_backend.h
+index 1252a76..80ff36c 100644
+--- a/src/backends/anland/anland_egl_backend.h
++++ b/src/backends/anland/anland_egl_backend.h
+@@ -43,6 +43,7 @@ public:
+     AnlandEglLayer(AnlandOutput *output, AnlandEglBackend *backend);
+     ~AnlandEglLayer() override;
+ 
++    bool needsRepaint() const override;
+     std::optional<OutputLayerBeginFrameInfo> doBeginFrame() override;
+     bool doEndFrame(const QRegion &renderedDeviceRegion, const QRegion &damagedDeviceRegion, OutputFrame *frame) override;
+     DrmDevice *scanoutDevice() const override;
+@@ -59,8 +60,6 @@ private:
+ 
+     int m_bufCount = 0;
+     int m_currentIndex = 0;
+-    uint8_t m_damageFlags = 0;
+-    uint8_t m_damageMask = 0;
+     bool m_traceNextFrame = false;
+     std::array<std::shared_ptr<GLTexture>, MAX_BUFS> m_textures;
+     std::array<std::unique_ptr<GLFramebuffer>, MAX_BUFS> m_fbos;
+diff --git a/src/core/outputlayer.h b/src/core/outputlayer.h
+index 055560b..959f562 100644
+--- a/src/core/outputlayer.h
++++ b/src/core/outputlayer.h
+@@ -50,7 +50,7 @@ public:
+     QRegion repaints() const;
+     void resetRepaints();
+     void addRepaint(const QRegion &region);
+-    bool needsRepaint() const;
++    virtual bool needsRepaint() const;
+ 
+     /**
+      * Enables or disables this layer. Note that disabling the primary layer will cause problems

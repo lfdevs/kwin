@@ -34,3 +34,4 @@ backends-anland-handle-audio-socket-read-errors.patch
 backends-anland-fix-audio-socket-lifetime-during-fallback.patch
 wayland-optimize-dma-buf-synchronization-for-Anland.patch
 backends-anland-finish-rendering-without-a-native-fence.patch
+scene-honor-x11-alpha-state-for-xwayland-surfaces.patch
